@@ -1,0 +1,11 @@
+#!name=阿里云社区(Cheerio自动修复)
+#!desc=自动补齐 leiyiyan 阿里云社区脚本所需的 Cheerio 本地缓存(修复 mirror.ghproxy 失效问题)，并配置定时签到与Cookie抓取
+#!system=ios
+
+[Script]
+Cheerio缓存自检 = type=event,event-name=engine-started,script-path=https://raw.githubusercontent.com/qlp3220813/surge/main/fix-Cheerio.js,timeout=60,script-update-interval=3600
+阿里云社区日常任务 = type=cron,cronexp="0 7,13 * * *",script-path=https://raw.githubusercontent.com/leiyiyan/resource/main/script/aliyun_web/aliyun_web.js,timeout=60
+阿里云Web Cookie = type=http-response,pattern=^https?:\/\/developer\.aliyun\.com\/developer\/api\/my\/user\/getUser,script-path=https://raw.githubusercontent.com/leiyiyan/resource/main/script/aliyun_web/aliyun_web.js,requires-body=true,timeout=60
+
+[MITM]
+hostname = %APPEND% developer.aliyun.com
