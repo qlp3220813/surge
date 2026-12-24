@@ -1,90 +1,106 @@
 /**
- * 阿里云社区(aliyun_web.js) Cheerio 加载失败 - 一键修复脚本
+ * fix-Cheerio.js
+ * 阿里云社区(aliyun_web.js) Cheerio 缓存自动修复 / 自检脚本
  *
- * 在 Surge 脚本编辑器里直接粘贴全文运行（或挂成 generic 脚本运行一次后删除即可）。
- * 原理：aliyun_web.js 写死了已失效的 mirror.ghproxy.com 下载地址，但它每次运行会优先读取
- *      $persistentStore 里键名为 Cheerio_code 的缓存源码。这里提前把正确的库源码写进这个键。
+ * 原理：
+ *   leiyiyan 的 aliyun_web.js 写死了已失效的 mirror.ghproxy.com 下载地址，但运行前会优先读取
+ *   $persistentStore 里的 Cheerio_code。本脚本保证这个键里始终是有效的 cheerio 源码。
+ *
+ * 两种运行方式：
+ *   1. 自动触发（type=event, event-name=engine-started）：
+ *      - 缓存已正常 -> 静默秒退，不联网、不弹通知（适合每次 Surge 启动自动跑）
+ *      - 缓存缺失/损坏 -> 自动下载修复并弹一次成功通知（换机云同步后也能自动补齐）
+ *   2. 手动运行（长按脚本运行、或粘到脚本编辑器运行）：
+ *      - 无论是否修复都弹出详细结果，方便确认状态。
  */
 
-const TARGET_KEY = 'Cheerio_code'; // leiyiyan 脚本读取的固定键名
-const LOCAL_CACHE_KEY = 'cache.cheerio.qlp3220813.js'; // 之前自检脚本缓存过的源码（如有可直接复用）
+const TARGET_KEY = 'Cheerio_code'; // aliyun_web.js 读取的固定键名
+const LOCAL_CACHE_KEY = 'cache.cheerio.qlp3220813.js'; // 其他自检脚本可能缓存过的源码
 const GOOD_URLS = [
   'https://cdn.jsdelivr.net/gh/Yuheng0101/X@main/Utils/cheerio.js',
-  'https://raw.githubusercontent.com/Yuheng0101/X/main/Utils/cheerio.js'
+  'https://raw.githubusercontent.com/Yuheng0101/X/main/Utils/cheerio.js',
+  'https://raw.githubusercontent.com/qlp3220813/surge/main/cheerio.js'
 ];
 
-function finish(title, body) {
+const eventName = (typeof $event !== 'undefined' && $event && $event.name) || '';
+const trigger = typeof $trigger !== 'undefined' ? $trigger : '';
+const isManual = eventName === 'manually' || trigger === 'editor' || trigger === 'intent' || trigger === 'button';
+
+function notify(title, body) {
   console.log(title + '\n' + body);
-  $notification.post(title, '', body, { 'auto-dismiss': false });
+  $notification.post(title, '', body);
   $done();
 }
 
-function verifySource(code) {
-  if (typeof code !== 'string' || code.length < 100000 || code.indexOf('createCheerio') === -1) {
-    throw new Error('内容不是有效的 cheerio 源码（长度=' + (code ? code.length : 0) + '）');
-  }
-  // 独立初始化验证 cheerio 可用（不污染当前脚本全局作用域）
-  const cheerio = new Function(code + '\n;return createCheerio();')();
-  const $ = cheerio.load('<span class="t">阿里云测试</span>');
-  if ($('.t').text() !== '阿里云测试') {
-    throw new Error('cheerio 解析自测失败');
-  }
-  return true;
+function silentDone(msg) {
+  console.log(msg);
+  $done();
 }
 
-// 1. 先看看之前自检脚本缓存过的源码能不能直接拿来用（免下载）
-let existing = null;
-try {
-  const localCache = $persistentStore.read(LOCAL_CACHE_KEY);
-  if (localCache && verifySource(localCache)) existing = localCache;
-} catch (e) {
-  console.log('本地缓存不可用，改为联网下载: ' + e);
+// 校验一段文本是否确实是可用的 cheerio 源码（防止把 404 页面或错误文本写进缓存）
+function isValidSource(code) {
+  try {
+    if (typeof code !== 'string' || code.length < 100000 || code.indexOf('createCheerio') === -1) {
+      return false;
+    }
+    const cheerio = new Function(code + '\n;return createCheerio();')();
+    const $ = cheerio.load('<span class="t">阿里云测试</span>');
+    return $('.t').text() === '阿里云测试';
+  } catch (e) {
+    return false;
+  }
 }
 
-if (existing) {
-  saveAndReport(existing, '本地已缓存的源码（免下载）');
+// 主流程：先看目标键本身是否健康
+const current = $persistentStore.read(TARGET_KEY);
+if (current && isValidSource(current)) {
+  const cookie = $persistentStore.read('aliyunWeb_data');
+  if (isManual) {
+    notify('✅ Cheerio 缓存正常（无需修复）',
+      TARGET_KEY + ' 已存在且校验通过（' + Math.round(current.length / 1024) + 'KB）\n阿里云 Cookie: ' + (cookie ? '已配置' : '未配置（运行任务前需先抓取）'));
+  } else {
+    silentDone('Cheerio_code 缓存正常，跳过');
+  }
 } else {
-  downloadNext(0);
+  // 缓存缺失或已损坏（例如之前写入了 "error code: 530"），开始修复
+  console.log('Cheerio_code 缺失或损坏，开始修复...');
+  let localCache = $persistentStore.read(LOCAL_CACHE_KEY);
+  if (localCache && isValidSource(localCache)) {
+    writeAndFinish(localCache, '复用本地已缓存的 cheerio 源码');
+  } else {
+    downloadNext(0);
+  }
 }
 
 function downloadNext(i) {
   if (i >= GOOD_URLS.length) {
-    return finish('❌ cheerio 源码下载失败', '两个下载地址都没成功，请确认 Surge 已开启代理，然后再运行一次本脚本');
+    return notify('❌ Cheerio 自动修复失败', '所有下载地址均失败，请确认 Surge 代理已开启，稍后手动长按本脚本重试');
   }
   const url = GOOD_URLS[i];
   console.log('尝试下载: ' + url);
   $httpClient.get({ url: url, timeout: 20 }, (err, resp, body) => {
-    if (err || !body || body.length < 100000) {
-      console.log('该地址失败，换下一个: ' + (err || (resp && resp.status)));
+    if (err || !isValidSource(body)) {
+      console.log('下载无效，尝试下一地址: ' + (err || (resp && resp.status)));
       return downloadNext(i + 1);
     }
-    try {
-      saveAndReport(body, '网络下载（已同步缓存）');
-      $persistentStore.write(body, LOCAL_CACHE_KEY);
-    } catch (e) {
-      downloadNext(i + 1);
-    }
+    writeAndFinish(body, '已从网络下载: ' + url);
   });
 }
 
-function saveAndReport(code, sourceLabel) {
-  // 2. 验证源码可用
-  verifySource(code);
-
-  // 3. 写入目标脚本读取的键
+function writeAndFinish(code, sourceDesc) {
   const ok = $persistentStore.write(code, TARGET_KEY);
-  const readBack = $persistentStore.read(TARGET_KEY);
-  if (!ok || readBack !== code) {
-    return finish('❌ 缓存写入失败', '$persistentStore 写入后校验不一致，请重试');
-  }
-
-  // 4. 顺手检查阿里云 Cookie 是否已配置，提前提醒下一步
+  const verify = $persistentStore.read(TARGET_KEY);
   const cookie = $persistentStore.read('aliyunWeb_data');
-  const cookieTip = (cookie && cookie.length > 10)
-    ? '✅ 检测到阿里云 Cookie（aliyunWeb_data）已配置，可以直接去运行「阿里云社区」脚本了。'
-    : '⚠️ 还没检测到阿里云 Cookie（aliyunWeb_data）。Cheerio 问题已修好，但跑任务前还需要先抓一次 Cookie：\n' +
-      '在 Surge 配置 [Script] 加 http-response 脚本（pattern=developer\\.aliyun\\.com/developer/api/my/user/getUser, requires-body=true）并给 developer.aliyun.com 开 MITM，然后用 Safari 登录 developer.aliyun.com 触发抓取。';
+  const cookieTip = cookie
+    ? '✅ 阿里云 Cookie (aliyunWeb_data) 已配置。'
+    : '⚠️ 阿里云 Cookie (aliyunWeb_data) 尚未配置，执行任务前请先通过 http-response 脚本抓 Cookie。';
 
-  finish('✅ Cheerio 缓存修复成功',
-    '来源: ' + sourceLabel + '\n写入键: ' + TARGET_KEY + '（' + Math.round(code.length / 1024) + 'KB，已校验可读可执行）\n\n' + cookieTip);
+  if (ok && verify === code) {
+    $persistentStore.write(code, LOCAL_CACHE_KEY);
+    notify('✅ Cheerio 缓存修复成功',
+      sourceDesc + '\n已写入 ' + TARGET_KEY + ' 并校验通过\n\n' + cookieTip +
+      (isManual ? '\n现在可以运行「阿里云社区」脚本了。' : ''));
+  } else {
+    notify('❌ Cheerio 缓存写入失败', '$persistentStore 写入后校验不一致，请重试');
+  }
 }
